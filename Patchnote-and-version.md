@@ -21,9 +21,9 @@ The thing is that before we were adjusting the velocity blocks only for the cell
 
 So instead of having in **calculateAcceleration**:
 
-_  if (step < (globalMaxSubcycles - 1)) {
-      adjustVelocityBlocks(mpiGrid, acceleratedCells, false, popID);
-  }_
+_  if (step < (globalMaxSubcycles - 1)) {_
+_      adjustVelocityBlocks(mpiGrid, acceleratedCells, false, popID);_
+_  }_
 
 we removed it and we moved in the second calculateAcceleration
 
