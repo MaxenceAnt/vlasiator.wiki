@@ -2,7 +2,7 @@
 
 The aim of this version is to enable Vlasiator to run with different velocity grids in Multipop, but without VAMR as they will not yet be linked.
 
-vlasovsolver/arch_dt.cpp:
+# vlasovsolver/arch_dt.cpp:
 
 In void reduce_vlasov_dt there was an issue with the computation of dt if more than 1 population where put in the code and some of them were with 1 block somewhere:
 
