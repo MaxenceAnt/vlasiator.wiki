@@ -187,7 +187,7 @@ We have added a MPI communication for the parameter **refined** in **get_mpi_dat
              block_lengths.push_back(sizeof(uint8_t) * WID3 * populations[activePopID].blockContainer->size());
           }
 
-## spatial_cells/spatial_cell_wrapper.cpp:
+## spatial_cells/spatial_cell_wrapper.hpp:
 
 We have added the parameter **VEL_BLOCK_REFINED** for this MPI communication:
 
