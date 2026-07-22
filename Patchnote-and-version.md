@@ -2,7 +2,7 @@
 
 The aim of this version is to enable Vlasiator to run with different velocity grids in Multipop, but without VAMR as they will not yet be linked.
 
-##  vlasovsolver/arch_dt.cpp:
+## vlasovsolver/arch_dt.cpp:
 
 In void **reduce_vlasov_dt** there was an issue with the computation of dt if more than 1 population where put in the code and some of them were with 1 block somewhere:
 
@@ -128,8 +128,8 @@ As the different grid levels have the same name, the input needs to be modified 
 
 	string popName      = getObjectWrapper().particleSpecies[popID].name;
 	if (P::activateVamr) {
-    	   popName += std::to_string(getObjectWrapper().particleSpecies[popID].RefinementLevel);
- 	}
+	  popName += std::to_string(getObjectWrapper().particleSpecies[popID].RefinementLevel);
+	}
 
 If the vamr is activated, the output will be named populationR.
 
@@ -362,4 +362,590 @@ We have added MPI communication between the spatial  neighbours of the **refined
 	SpatialCell::set_mpi_transfer_type(Transfer::VEL_BLOCK_REFINED,false);
 	mpiGrid.update_copies_of_remote_neighbors(Neighborhoods::VLASOV_SOLVER_Z);
 
+# Version 3
+
+Several modification have been added to refined the grid with a given criteria, optimize the code and the communication between grids. Update with the dev branch from vlasiator.
+
+## vlasovsolver/vlasovmover.cpp:
+
+We have improved the solution to the previous bug related to sharing information between accelerated cells, as updating all the cells could take a lot of computational time. The idea now is to force an update of all the cells at step=0 if there is a subcycle. So we now have in the first **calculateAcceleration**:
+
+	if (step > 0 && step < (globalMaxSubcycles - 1)) {
+	  adjustVelocityBlocks(mpiGrid, acceleratedCells, false, popID, true);
+	}
+
+in the Subcycles loop and in the second **calculateAcceleration** we now have an additional:
+
+	if(step==0 && (uint)globalMaxSubcycles > 1){
+	  adjustVelocityBlocks(mpiGrid, cells, false, popID, true);
+	} 
+
+## particle_species.h:
+
+The refinement method has changed. Previously, we used the code's sparsity threshold, but now we will directly compare the error between the grids to determine whether to create them or not. To this end, **minValueRefinementShift** has been deleted and we have added **CriteriaMethod** and **CriteriaValue**. **CriteriaMethod** corresponds to the input **vamr_criteria_method** and defines the VAMR criteria, where we compute d = abs(f_interpolated - f_reel). Depending on the value of **CriteriaMethod**, we will choose: 0: d > 10⁻¹⁵, 1: d > eps, 2: d > eps*2^{-R}. If the selected value is different, 0 will be used instead. **CriteriaValue** defines the value of epsilon (eps) for the VAMR refinement criteria. This is only used if **vamr_criteria_method** is 1 or 2.
+
+So we have deleted:
+
+	Real minValueRefinementShift;             /**< The ratio in minValue between velocitygrid level */
+
+and we have added:
+
+	int CriteriaMethod;                   /*!< The method used for the vamr criteria */
+	Real CriteriaValue;                   /*!< The value epsilon in the vamr criteria */
+
+## particle_species.cpp:
+
+These parameters have also been deleted and added to the line:
+
+	name {other.name}, charge {other.charge}, mass {other.mass}, sparseMinValue {other.sparseMinValue}, velocityMesh {other.velocityMesh}, RefinementLevel {other.RefinementLevel}, MaxRefinementLevel {other.MaxRefinementLevel}, CriteriaMethod {other.CriteriaMethod}, CriteriaValue {other.CriteriaValue} {}
+
+## parameters.h:
+
+Two new integers (**vAMRorder** and **vAMRrefineStep**) has been added. **vAMRorder** select the numerical order for the creation of cells in the vamr. The existing orders are 1, 3 and 5. If another value is selected, the order 1 will be choosen. **VAMRrefineStep** define the number of steps between each velocity refinement verification.
+
+	static uint vAMRorder;               /*!< Order of the vAMR method */
+	static uint vAMRrefineStep;          /*!< Number of step between two vAMR grid refinement*/
+
+This new inputs are defined in the .cfg file and named **vamr_order** and **vamr_refineStep**.
+ 
+## parameters.cpp:
+
+We have added the initialisation and reading of these parameters, **vAMRorder** to 1 and **vAMRrefinedStep** to 5. 
+
+	uint P::vAMRorder = 1;
+	uint P::vAMRrefineStep = 5;
+
+	RP::add("vamr_refineStep","Number of steps between each velocity refinement check.", 5);
+	RP::add("vamr_order","Select the numerical order for the creation of cells in the vamr. Existing orders :1, 3 and 5 , either 1 will be taken.", 1);
+
+	RP::get("vamr_order", P::vAMRorder);
+	RP::get("vamr_refineStep", P::vAMRrefineStep);
+
+The information sentence for **activate_vamr** has been modified from :
+
+	RP::add("activate_vamr","Activate the velocity mesh refinement. If true, it is activated and some more inputs are needed. ", false);
+
+to:
+
+	RP::add("activate_vamr","Activate the velocity mesh refinement. If 1 it is activated. ", false);
+
+## object_wrapper.cpp:
+
+We have added the 2 new inputs (**vamr_criteria_method** and **vamr_criteria_value**) and removed **vamr_min value**. We have also modified the definition of vamr_refinement level.
+
+	RP::add(pop + "_vspace.vamr_refinement_level","New maximum allowed mesh refinement level.", 0);
+	RP::add(pop + "_vspace.vamr_minValue","MinValue ratio between vamr grids.", 1);
+
+become
+
+	RP::add(pop + "_vspace.vamr_refinement_level","New maximum allowed mesh refinement level. 0 is an homogenous grid, X will give X+1 grids.", 0);
+	RP::add(pop + "_vspace.vamr_criteria_method","Choice of the method for the vamr criteria. 0 : d>10e-15 , 1 : d > eps , 2 : d > eps 2^-R . Eitheir 0 will be taken.", 0);
+	RP::add(pop + "_vspace.vamr_criteria_value","Value of epsilon (eps) for the vamr refinement criteria. Used only if vamr_criteria_method is 1 or 2.", 1e-15);
+
+We then read the 2 new parameters:
+
+	RP::get(pop + "_vspace.vamr_criteria_method",  species.CriteriaMethod);
+	RP::get(pop + "_vspace.vamr_criteria_value",  species.CriteriaValue);
+
+The number of block layers between the last cell respecting the sparsity threshold and the non-existing grid (**sparseBlockAddWidthV**) has been put to 0 for the grids with R>0, to gain numerical resources. We also put in comments the modification on the sparsity threshold that was helping the refinement before:
+
+	if(P::activateVamr && species.RefinementLevel>0) {
+	  //species.sparseMinValue *= std::pow(species.minValueRefinementShift, species.RefinementLevel);
+	  species.sparseBlockAddWidthV=0;
+	}
+
+## ioread.cpp:
+
+We have added the modification of the name to read the restart files:
+
+	string popName      = getObjectWrapper().particleSpecies[popID].name;
+	if (P::activateVamr) {
+	    popName += std::to_string(getObjectWrapper().particleSpecies[popID].RefinementLevel);
+	}
+
+## spatial_cells/velocity_block_container.h:
+
+We have added a new parameter, **ghost**, which is defined for every block. It is an integer that is initialised to 0, and that we set to 1 if the block is refined thanks to the vAMR method. This helps to know the blocks that have been created between two verifications of the vAMR. Several parts have been modified to initialise this parameter, and 4 new functions have been added to extract it:
+
+	ARCH_HOSTDEV uint8_t* getGhost();
+	ARCH_HOSTDEV const uint8_t* getGhost() const;
+	ARCH_HOSTDEV uint8_t* getGhost(const vmesh::LocalID blockLID);
+	ARCH_HOSTDEV const uint8_t* getGhost(const vmesh::LocalID blockLID) const;
+
+## spatial_cells/spatial_cell_cpu.hpp:
+
+We have added 4 new functions to extract the **ghost** parameters:
+
+	uint8_t* get_ghost(const uint popID);
+	const uint8_t* get_ghost(const uint popID) const;
+	uint8_t* get_ghost(const vmesh::LocalID& blockLID,const uint popID);
+	const uint8_t* get_ghost(const vmesh::LocalID& blockLID,const uint popID) const;
+
+We have added a boolean (**use_ghost**) in **compute_block_has_content** and in **update_velocity_block_content_lists** which is true if we need to take the **ghost** parameter into account to remove the block or not in _spatial_cell_cpu.cpp_ . 
+
+	bool compute_block_has_content(const vmesh::GlobalID& block,const uint popID,const bool useGhost) const;
+
+	void update_velocity_block_content_lists(const uint popID,bool useGhost);
+
+## spatial_cells/spatial_cell_cpu.cpp:
+
+We have added a boolean **use_ghost** which is true if we need to take into account the **ghost** parameter to remove the block or not. Then, for each level with R>0, we check if the density threshold is reached, but also if the cell has **ghost** =1, meaning that it has been created and verified with the refinement criteria.
+
+	if (!P::activateVamr || getObjectWrapper().particleSpecies[popID].RefinementLevel==0 || !useGhost ){ 
+	  const Real velocity_block_min_value = getVelocityBlockMinValue(popID);
+	  const Realf* block_data = populations[popID].blockContainer->getData(blockLID);
+	  for (unsigned int i=0; i<WID3; ++i) {
+	    if (block_data[i] >= velocity_block_min_value) {
+	      has_content = true;
+	      break;
+	    }
+	  }
+	}else{
+	  uint8_t *ghost =  populations[popID].blockContainer->getGhost(blockLID);
+	  bool has_content1 = false;
+	   if (ghost[0]==1){// ghost=2 maybe later for border
+	     has_content1 = true;
+	   }
+	   bool has_content2 = false;
+	   const Real velocity_block_min_value = getVelocityBlockMinValue(popID);
+	   const Realf* block_data = populations[popID].blockContainer->getData(blockLID);
+	   for (unsigned int i=0; i<WID3; ++i) {
+	     if (block_data[i] >= velocity_block_min_value) {
+	       has_content2 = true;
+	       break;
+	     }
+	   }
+	   if (has_content1 && has_content2){
+	     has_content = true;
+	   }
+	 }   
+
+## grid.cpp:
+
+During the initialization, we fix the **ghost** parameter to the initial grid with:
+
+	if (P::activateVamr){
+	  FixedGhost(mpiGrid,cells);
+	} 
+
+Moreover, we have added the boolean (**use_ghost**) in **adjustVelocityBlocks** and **update_velocity_block_content_lists** which is true if we need to take into account the **ghost** parameter to remove the block or not.
+
+## grid.h:
+
+We have added **use_ghost** in **adjustVelocityBlocks**:
+
+	bool adjustVelocityBlocks(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	                          const std::vector<CellID>& cellsToAdjust,
+	                          bool doPrepareToReceiveBlocks,
+	                          const uint popID,
+ 			          bool useGhost);
+
+## spatial_cells/block_adjust_cpu.cpp:
+
+We have added the boolean **use_ghost** to **update_velocity_block_content_lists**.
+
+## spatial_cells/block_adjust_cpu.hpp:
+
+We have added the boolean **use_ghost** to **update_velocity_block_content_lists** :
+
+	void update_velocity_block_content_lists(
+	      dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	      const vector<CellID>& cells,
+	      bool useGhost,
+	      const uint popID=0);
+
+## vlasovsolver/arch_moments.cpp:
+
+We have modified the threshold in **vamr_transfer_values** and added a modification of the R+1 grid by R if the threshold is not respected.
+
+	if(dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]>0){
+	  data[localID*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)]+=
+	  dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]/8.0;
+	  summ+=1.0;
+	}
+
+is now
+
+	Realf minValue = 0; //cell->getVelocityBlockMinValue(popID);
+	if(dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]>minValue){
+	  data[localID*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)]+=
+	  dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]/8.0;
+	  summ+=1.0;
+	}else{
+	  dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]=datasave;
+	}
+
+We have added 4 new functions that are quite similar : **RefinedVamr**, **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedVamr** has been kept for historical reason but is not used anymore. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > 10⁻¹⁵, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
+We will then ensure that all the grids are coherent, meaning that the grid R should exist wherever the grid R+1 exists. We will also add a layer of blocks of level R that do not exist on level R+1 in order to perform the interpolation (this layer has size 0 for order 1 and size 1 for orders 3 and 5). When creating new cells, we will need to interpolate the new distribution function values depending on the order.
+For the simplest case **RefinedOrder1** we have:
+
+	for (vmesh::LocalID localID=0; localID<vmesh->size(); ++localID) { 
+	  vmesh::GlobalID globalID = vmesh->getGlobalID(localID);
+	  vmesh::LocalID Indices[3];
+	  vmesh->getIndices(globalID, Indices[0], Indices[1], Indices[2]);
+	
+	  if (getObjectWrapper().particleSpecies[popID].RefinementLevel==0) {
+	    ListBlockExist[popID].insert(globalID);
+	  }
+	      
+	  //loop over the future refinement block
+	  for (int i=0; i<2; ++i) {
+	    for (int j=0; j<2; ++j) {
+	      for (int k=0; k<2; ++k) {
+	        Realf Datagros = 0; 
+	        for (int i2=0; i2<2; ++i2) {
+	          for (int j2=0; j2<2; ++j2) {
+	            for (int k2=0; k2<2; ++k2) {
+		      Datagros += data[localID*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];
+		    }
+	          }
+	        }
+	        Datagros/=8.0;  
+	        Realf D = abs( data[localID*WID3+cellIndex(1+i,1+j,1+k)] - Datagros ); // The idea is to always have the central cell	   
+	
+	         vmesh::LocalID Indicesraf[3];
+	         Indicesraf[0] = 2*Indices[0]+i;
+	         Indicesraf[1] = 2*Indices[1]+j;
+	         Indicesraf[2] = 2*Indices[2]+k;
+	
+	         if (D > cell->getVelocityBlockMinValue(0)){
+	           // We should create a new cell for R+1
+	           int addWidthV = 1; //getObjectWrapper().particleSpecies[popID+1].sparseBlockAddWidthV; 
+	           for (int offset_vx=-addWidthV;offset_vx<=addWidthV;offset_vx++) {
+	             for (int offset_vy=-addWidthV;offset_vy<=addWidthV;offset_vy++) {
+		       for (int offset_vz=-addWidthV;offset_vz<=addWidthV;offset_vz++) {
+	                const vmesh::GlobalID globalIDraf = vmeshraf->getGlobalID(Indicesraf[0]+offset_vx,Indicesraf[1]+offset_vy,Indicesraf[2]+offset_vz);
+	   	    if (globalIDraf==  vmeshraf->invalidGlobalID()) {
+		    }else{
+		      ListBlockExist[popID+1].insert(globalIDraf);
+		    }
+		  } 
+		}
+	           }    
+	         }
+	       }
+	     } 
+	
+	    }
+  	}
+	}
+	
+	//We will now ensure that each level R+1 exist on the level R with the proper ghost cells between both
+	for (int popID=(getObjectWrapper().particleSpecies.size()-2); popID>-1; --popID) {
+ 	if(getObjectWrapper().particleSpecies[popID].MaxRefinementLevel>0 && getObjectWrapper().particleSpecies[popID].RefinementLevel<getObjectWrapper().particleSpecies[popID].MaxRefinementLevel){
+	
+	    vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
+	    vmesh::VelocityMesh* vmeshraf = cell->get_velocity_mesh(popID+1);
+	      
+	    for (vmesh::GlobalID globalIDraf : ListBlockExist[popID+1]) {
+	      vmesh::LocalID Indicesraf[3];
+	      vmeshraf->getIndices(globalIDraf, Indicesraf[0], Indicesraf[1], Indicesraf[2]);
+	
+	      vmesh::LocalID Indices[3];
+	      Indices[0] = Indicesraf[0]/2;
+	      Indices[1] = Indicesraf[1]/2;
+	      Indices[2] = Indicesraf[2]/2;
+		
+	      int addWidthV = 0; //Replace species.sparseBlockAddWidthV 
+	      for (int offset_vx=-addWidthV;offset_vx<=addWidthV;offset_vx++) {
+	        for (int offset_vy=-addWidthV;offset_vy<=addWidthV;offset_vy++) {
+	          for (int offset_vz=-addWidthV;offset_vz<=addWidthV;offset_vz++) {
+		const vmesh::GlobalID globalID = vmesh->getGlobalID(Indices[0]+offset_vx,Indices[1]+offset_vy,Indices[2]+offset_vz);
+		ListBlockExist[popID].insert(globalID);
+	          }
+	        }
+	      }
+	    }
+	  }
+	}
+	
+	//create the cells if needed
+	for (int popID=0; popID<getObjectWrapper().particleSpecies.size(); ++popID) {
+	  if(getObjectWrapper().particleSpecies[popID].MaxRefinementLevel>0 ){
+	    vmesh::VelocityMesh* vmesh  = cell->get_velocity_mesh(popID);
+	    vmesh::LocalID Localsize= vmesh->size();
+	      
+	   for (vmesh::LocalID localID=0; localID<Localsize; ++localID) { //If the blocks don't need to exist anymore, they are removed
+	     vmesh::VelocityMesh* vmesh  = cell->get_velocity_mesh(popID); 
+	     vmesh::GlobalID globalID = vmesh->getGlobalID(localID);
+	     if (ListBlockExist[popID].find(globalID) == ListBlockExist[popID].end()) {
+	       cell->remove_velocity_block(globalID,popID);
+	       Localsize-=1;
+	       localID-=1;	    
+	     }
+	   }
+	      
+	   if(getObjectWrapper().particleSpecies[popID].RefinementLevel!=0){   
+	     for (vmesh::GlobalID globalID : ListBlockExist[popID]) { 
+	       if(cell->add_velocity_block(globalID,popID)){ //True if it's a new block
+	         //need to adapt the creation to the level of refinement needed
+	         vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
+	         vmesh::VelocityMesh* vmeshgros= cell->get_velocity_mesh(popID-1);
+	         Realf *datagros = cell->get_velocity_blocks(popID-1)->getData();
+	         Realf *data     = cell->get_velocity_blocks(popID)->getData(); 
+			  
+	         vmesh::LocalID Indices[3];
+	         vmesh->getIndices(globalID, Indices[0], Indices[1], Indices[2]);
+	         int i = Indices[0]%2;
+	         int j = Indices[1]%2;
+	         int k = Indices[2]%2;
+		    
+	         vmesh::LocalID Indicesgros[3];
+	         Indicesgros[0] = (Indices[0]-i)/2;
+	         Indicesgros[1] = (Indices[1]-j)/2;
+	         Indicesgros[2] = (Indices[2]-k)/2;
+	
+	         vmesh::GlobalID globalIDgros=vmeshgros->getGlobalID(Indicesgros);
+	         vmesh::LocalID  localIDgros=vmeshgros->getLocalID(globalIDgros);
+	         vmesh::LocalID  localIDcreated=vmesh->getLocalID(globalID);
+	         uint8_t *ghost = cell->get_velocity_blocks(popID)->getGhost(localIDcreated);
+	         ghost[0]=1;
+		  
+	         for (int i2=0; i2<2; ++i2) {
+	           for (int j2=0; j2<2; ++j2) {
+	             for (int k2=0; k2<2; ++k2) {
+	              data[localIDcreated*WID3+cellIndex(2*i2,2*j2,2*k2)]=datagros[localIDgros*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];			
+		    }
+	          }
+	        }
+	      }else{
+	        vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
+	        vmesh::LocalID  localIDcreated=vmesh->getLocalID(globalID);
+	        uint8_t *ghost = cell->get_velocity_blocks(popID)->getGhost(localIDcreated);
+	        ghost[0]=1;
+	      }
+	    }
+	  }else{
+	    for (vmesh::GlobalID globalID : ListBlockExist[popID]) {
+	      cell->add_velocity_block(globalID,popID);
+	      //ghost not important for this one
+	      vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
+	      vmesh::LocalID  localIDcreated=vmesh->getLocalID(globalID);
+	      uint8_t *ghost = cell->get_velocity_blocks(popID)->getGhost(localIDcreated);
+	      ghost[0]=1;
+	    }
+	  }  
+	}
+
+We have added a new function called **SmallRefinedOrder1**. This function checks whether newly created blocks should be kept. This check will be performed after each acceleration, except when the step is a multiple of **vamr_refineStep**. This choice has been made to keep it at first order, because we are not interpolating the value of the distribution function there, and to reduce computational time.
+
+	for (vmesh::LocalID localID=0; localID<Localsize; ++localID) {
+	  if(ghost[localID]==0){ //either we keeped it
+	  // Here the idea will be to check if we keep the cell or not
+	
+	  Realf Datagrosgros = 0;
+	  Realf Datagros = 0; 
+	 	   
+	   for (int i=0; i<WID3; ++i) {
+	     Datagrosgros += data[localID*WID3+i];
+	   }		    	  	  
+	   Datagrosgros/=WID3;
+	   for (int i2=0; i2<2; ++i2) {
+	     for (int j2=0; j2<2; ++j2) {
+	       for (int k2=0; k2<2; ++k2) {
+	         Datagros += data[localID*WID3+cellIndex(1+i2,1+j2,1+k2)];
+	       }
+	     }
+	   }   	  
+	   Datagros/=8.0;	      	     		    
+	   Realf D = abs( Datagrosgros - Datagros ); // The idea is to always have the central cell	   
+	    if (D > cell->getVelocityBlockMinValue(0)){
+	      // We keep the cell
+	      ghost[localID]=1;
+	    }else{
+	     //If the blocks don't need to exist anymore, they are removed
+	     vmesh::VelocityMesh* vmesh  = cell->get_velocity_mesh(popID); 
+	     vmesh::GlobalID globalID = vmesh->getGlobalID(localID);
+	     cell->remove_velocity_block(globalID,popID);
+	     Localsize-=1;
+	     localID-=1;
+	   }
+
+We have added a new function **GhostFixation** that aims to set the value of **ghost** at 1 for all the cells. This is used in _grid.cpp_ during the initialization to avoid any suppresion in **compute_block_has_content**.
+
+	for (size_t c=0; c<cells.size(); ++c) {
+	  SpatialCell* cell = mpiGrid[cells[c]];
+	  for (int popID=0; popID<getObjectWrapper().particleSpecies.size(); ++popID) {
+	      vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
+	      uint8_t *ghost = cell->get_velocity_blocks(popID)->getGhost();     
+	      for (vmesh::LocalID localID=0; localID<vmesh->size(); ++localID) {
+		  ghost[localID]=1;
+	      }	  
+	   }
+	 }  
+
+## vlasovsolver/arch_moments.h:
+
+We have added the 6 new functions that have been added to _arch_moments.cpp_ :
+
+	void RefinedVamr(spatial_cell::SpatialCell* cell);
+
+	void RefinedOrder1(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void RefinedOrder3(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void RefinedOrder5(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void SmallRefinedOrder1(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void GhostFixation(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+			   const std::vector<CellID>& cells);
+
+## vlasovsolver/vlasovmover.cpp:
+
+We modified the previous modification from the Version1 in order to gain computaional time. The idea is to force an update of all cells at step=0 if we have subcycle. So instead of having in **calculateAcceleration**:
+
+So instead of having in the second **calculateAcceleration**:
+
+	adjustVelocityBlocks(mpiGrid, cells, true, popID);
+
+in the Subcycles loop. We now have in the first **calculateAcceleration** : 
+
+	if (step > 0 && step < (globalMaxSubcycles - 1)) {
+	  adjustVelocityBlocks(mpiGrid, acceleratedCells, false, popID, true);
+	}
+
+in the Subcycles loop. In the second **calculateAcceleration** we now have an additional:
+
+	if(step==0 && (uint)globalMaxSubcycles > 1){
+	  adjustVelocityBlocks(mpiGrid, cells, false, popID, true);
+	} 
+
+We removed the call to **changeRefined** introduced in the Version 2 as it will directly be done in the moment calculation. We also modified the call to **vamr_transfer_values** in order to add a timer and to make it depend only on the propagated cells.
+
+	if (P::activateVamr){
+	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
+	  //Transfert the info from popID to popID-1
+	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      vamr_transfer_values(mpiGrid,cells,popID-1);
+	    }
+	  }
+	}
+
+is now:
+
+	if (P::activateVamr){
+	  phiprof::Timer vAMR_transfer {"vAMR transfer between grids in spatial"};
+	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
+	    //Transfert the info from popID to popID-1
+	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      vamr_transfer_values(mpiGrid,local_propagated_cells,popID-1);
+	    }
+	  }
+	  vAMR_transfer.stop();
+	 }
+
+At the beginning of each **calculateAcceleration**, we check every newly created block (i.e. those with a block value of 0) to determine whether they should be kept or removed:
+
+	if (P::activateVamr){
+	  SmallRefinedOrder1(mpiGrid, cells);
+	}
+
+We also modified the part introduced in version 2 with **vamr_transfer_values** at the end of **calculateAcceleration**. We have added timer. We now also refine the velocity grid every time  **ShouldRefined** is true (i.e. every **vamr_refineStep** steps or at the start of the simulation).
+
+	if (P::activateVamr){
+	  phiprof::Timer vAMR_accel_modif {"vAMR in acceleration"};
+	  phiprof::Timer vAMR_transfer_accel {"vAMR transfer between grids in accel"};
+	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
+	    //Transfert the info from popID to popID-1
+	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      vamr_transfer_values(mpiGrid,cells,popID-1);
+	    }
+	  }
+	  vAMR_transfer_accel.stop();
+	  if (ShouldRefined){
+	    phiprof::Timer vAMR_refined {"vAMR refined grid"};
+	    RefinedOrderX(mpiGrid,cells);
+	    vAMR_refined.stop();	
+	  }
+	  vAMR_accel_modif.stop();   
+	}
+
+Moreover, since we have abandoned the idea of performing advection only on the most refined blocks, we have removed the modifications from Version2 to **calculateSpatialTranslation** and **calculateSpatialGhostTranslation**. We also removed: 
+
+	SpatialCell::set_mpi_transfer_type(Transfer::VEL_BLOCK_REFINED,false);
+	mpiGrid.update_copies_of_remote_neighbors(Neighborhoods::VLASOV_SOLVER_Z);
+
+This could be reintroduced in the future to enable neighbouring cells to share the value of **refined**.
+
+We have created a new function **RefinedOrderX** that will call **RefinedOrder1**, **RefinedOrder3** or **RefinedOrder5** depending on **vAMRorder** :
+
+	void RefinedOrderX(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells){
+	  if (P::vAMRorder==1){
+	    RefinedOrder1(mpiGrid,cells);
+	  }else if(P::vAMRorder==3){
+	    RefinedOrder3(mpiGrid,cells);
+	  }else if(P::vAMRorder==5){
+	    RefinedOrder5(mpiGrid,cells);
+	  }else {
+	    RefinedOrder1(mpiGrid,cells);
+	  }
+	}
+
+We have created a function called **FixedGhost** that calls **GhostFixation**. This allows _grid.cpp_ to call it and set **ghost**=1 in all the initial blocks.
+
+	void FixedGhost(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells){
+	  GhostFixation(mpiGrid,cells);
+	}
+
+We have also added a modification that is not related to vAMR but that could improve the code. This modification still needs to be discussed in the non-vAMR case, but it seems mandatory in the vAMR case. The idea is to remove in the first **calculateAcceleration**:
+
+	calculateMoments_V(mpiGrid, acceleratedCells, false);
+
+Instead, in the second **calculateAcceleration** we have added a new **calculateMoments_V**:
+
+	if (dt == 0.0 && P::tstep > 0) {
+	} else {
+	  // Fairly ugly but no goto
+	  phiprof::Timer accTimer {"semilag-acc"};
+	
+	  // Calculate velocity moments, these are needed to
+	  // calculate the transforms used in the accelerations.
+	  // Calculated moments are stored in the "_V" variables.
+	  calculateMoments_V(mpiGrid, cells, false);
+
+The aim of this modification is to ensure consistency. In the previous version, the moments were computed over a pop loop and a subcycle loop to obtain the most accurate **RHOQ_V**, **VX**, **VY** and **VZ** values corresponding to our distribution function. However, given that the **E** and **B** fields are fixed, is this approach really coherent? Furthermore, **computeMoments_V** has an internal loop over the population. This means that, when there is more than one population, the moments will be computed based on populations at different time steps. Furthermore, this approach can result in computation being performed twice, as the moments specific to the population (i.e. **pop.RHO_V**, **pop.V_V[0]**, **pop.V_V[1]** and **pop.V_V[2]**) will not change. This is more relevant when doing vAMR, because two populations can represent the same species.
+
+## vlasovsolver/vlasovmover.h:
+
+We have added the 2 new functions **RefinedOrderX** and **FixedGhost**. We have also added the boolean in **calculateAcceleration** that indicates if we should recompute the vAMR mesh or not. We set it as false by default.
+
+	void calculateAcceleration(
+	                           dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	                           const Real dt,
+	                           const bool ShouldRefined=false
+	);
+
+	void RefinedOrderX(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+			   const std::vector<CellID>& cells);
+
+	void FixedGhost(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+			   const std::vector<CellID>& cells); 
+
+## vlasiator.cpp:
+
+We have added a true/false parameter in **calculateAcceleration**. This parameter is **ShouldRefined**, and if it’s true, we need to do verify everywhere the velocity refinement level. This parameter will be true at the initialisation and every **vamr_refineStep** for the iteration scheme. Otherwise, if we are at another step or if we are going backward in time because the timestep has changed, it’s false.
+
+	if ( P::propagateVlasovAcceleration ) {
+	  if(P::activateVamr && (P::tstep % P::vAMRrefineStep) == 0){
+	    calculateAcceleration(mpiGrid,P::dt, true);
+	  }else{
+	    calculateAcceleration(mpiGrid,P::dt, false);
+	  }
+	  //std::cout<< " check 4  " <<std::endl;
+	  addTimedBarrier("barrier-after-ad just-blocks");
+	   }else{
+	     //zero step to set up moments _v
+	     if(P::activateVamr && (P::tstep % P::vAMRrefineStep) == 0){
+	       calculateAcceleration(mpiGrid, 0.0,true);
+	     }else{
+	       calculateAcceleration(mpiGrid, 0.0,false);
+	     }
+	   }
 
