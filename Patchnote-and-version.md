@@ -577,7 +577,7 @@ is now
 
 We have added 4 new functions that are quite similar : **RefinedVamr**, **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedVamr** has been kept for historical reason but is not used anymore. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > 10⁻¹⁵, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
 We will then ensure that all the grids are coherent, meaning that the grid R should exist wherever the grid R+1 exists. We will also add a layer of blocks of level R that do not exist on level R+1 in order to perform the interpolation (this layer has size 0 for order 1 and size 1 for orders 3 and 5). When creating new cells, we will need to interpolate the new distribution function values depending on the order.
-For the simplest case **RefinedOrder1** we have:
+For the simplest case RefinedOrder1 we have:
 
 	for (vmesh::LocalID localID=0; localID<vmesh->size(); ++localID) { 
 	  vmesh::GlobalID globalID = vmesh->getGlobalID(localID);
@@ -588,20 +588,22 @@ For the simplest case **RefinedOrder1** we have:
 	    ListBlockExist[popID].insert(globalID);
 	  }
 	      
-	  //loop over the future refinement block
 	  for (int i=0; i<2; ++i) {
 	    for (int j=0; j<2; ++j) {
 	      for (int k=0; k<2; ++k) {
+	     //Loop over the future refined blocks R+1
 	        Realf Datagros = 0; 
 	        for (int i2=0; i2<2; ++i2) {
 	          for (int j2=0; j2<2; ++j2) {
 	            for (int k2=0; k2<2; ++k2) {
-		      Datagros += data[localID*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];
-		    }
+	           //Sum over the 8 cells of level R in order to reproduce the coarse cell R-1
+		  Datagros += data[localID*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];
+		  }
 	          }
 	        }
 	        Datagros/=8.0;  
-	        Realf D = abs( data[localID*WID3+cellIndex(1+i,1+j,1+k)] - Datagros ); // The idea is to always have the central cell	   
+	      Realf D = abs( data[localID*WID3+cellIndex(1+i,1+j,1+k)] - Datagros );
+	      // The idea is to always compare the central cell of level R with the reproduce R-1 cell	   
 	
 	         vmesh::LocalID Indicesraf[3];
 	         Indicesraf[0] = 2*Indices[0]+i;
@@ -613,8 +615,9 @@ For the simplest case **RefinedOrder1** we have:
 	           int addWidthV = 1; //getObjectWrapper().particleSpecies[popID+1].sparseBlockAddWidthV; 
 	           for (int offset_vx=-addWidthV;offset_vx<=addWidthV;offset_vx++) {
 	             for (int offset_vy=-addWidthV;offset_vy<=addWidthV;offset_vy++) {
-		       for (int offset_vz=-addWidthV;offset_vz<=addWidthV;offset_vz++) {
-	                const vmesh::GlobalID globalIDraf = vmeshraf->getGlobalID(Indicesraf[0]+offset_vx,Indicesraf[1]+offset_vy,Indicesraf[2]+offset_vz);
+		  for (int offset_vz=-addWidthV;offset_vz<=addWidthV;offset_vz++) {
+	                const vmesh::GlobalID globalIDraf =
+	 vmeshraf->getGlobalID(Indicesraf[0]+offset_vx,Indicesraf[1]+offset_vy,Indicesraf[2]+offset_vz);
 	   	    if (globalIDraf==  vmeshraf->invalidGlobalID()) {
 		    }else{
 		      ListBlockExist[popID+1].insert(globalIDraf);
@@ -627,12 +630,12 @@ For the simplest case **RefinedOrder1** we have:
 	     } 
 	
 	    }
-  	}
+	  }
 	}
 	
 	//We will now ensure that each level R+1 exist on the level R with the proper ghost cells between both
 	for (int popID=(getObjectWrapper().particleSpecies.size()-2); popID>-1; --popID) {
- 	if(getObjectWrapper().particleSpecies[popID].MaxRefinementLevel>0 && getObjectWrapper().particleSpecies[popID].RefinementLevel<getObjectWrapper().particleSpecies[popID].MaxRefinementLevel){
+	 if(getObjectWrapper().particleSpecies[popID].MaxRefinementLevel>0 && getObjectWrapper().particleSpecies[popID].RefinementLevel<getObjectWrapper().particleSpecies[popID].MaxRefinementLevel){
 	
 	    vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
 	    vmesh::VelocityMesh* vmeshraf = cell->get_velocity_mesh(popID+1);
@@ -674,16 +677,15 @@ For the simplest case **RefinedOrder1** we have:
 	       localID-=1;	    
 	     }
 	   }
-	      
+	
 	   if(getObjectWrapper().particleSpecies[popID].RefinementLevel!=0){   
 	     for (vmesh::GlobalID globalID : ListBlockExist[popID]) { 
 	       if(cell->add_velocity_block(globalID,popID)){ //True if it's a new block
-	         //need to adapt the creation to the level of refinement needed
 	         vmesh::VelocityMesh* vmesh    = cell->get_velocity_mesh(popID);
 	         vmesh::VelocityMesh* vmeshgros= cell->get_velocity_mesh(popID-1);
 	         Realf *datagros = cell->get_velocity_blocks(popID-1)->getData();
 	         Realf *data     = cell->get_velocity_blocks(popID)->getData(); 
-			  
+				  
 	         vmesh::LocalID Indices[3];
 	         vmesh->getIndices(globalID, Indices[0], Indices[1], Indices[2]);
 	         int i = Indices[0]%2;
@@ -704,8 +706,10 @@ For the simplest case **RefinedOrder1** we have:
 	         for (int i2=0; i2<2; ++i2) {
 	           for (int j2=0; j2<2; ++j2) {
 	             for (int k2=0; k2<2; ++k2) {
-	              data[localIDcreated*WID3+cellIndex(2*i2,2*j2,2*k2)]=datagros[localIDgros*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];			
-		    }
+	            //Loop over the 8 coarsed cells located on the WID3 refined cells (the refined block)
+	              data[localIDcreated*WID3+cellIndex(2*i2,2*j2,2*k2)]=datagros[localIDgros*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];
+			
+		}
 	          }
 	        }
 	      }else{
@@ -727,6 +731,128 @@ For the simplest case **RefinedOrder1** we have:
 	  }  
 	}
 
+For RefinedOrder3 and RefinedOrder5, the first interpolation, which uses R-1 to interpolate R, and the second interpolation, which is used to interpolate the value of the newly created block, will change because more coefficients are needed.
+For the first interpolation, i.e the estimation of R with R-1, we have for  RefinedOrder3:
+
+	//We will need 1 ghost cell of level R-1 in every direction, meaning that we need a 4x4x4 grid of level R-1 cells for our block of level R
+	Realf Datagros[4][4][4];
+	  
+	for (int neighbour_vx=0; neighbour_vx<4; ++neighbour_vx) {
+	  int n_vx=(neighbour_vx+1)/2 -1; //gives the shift in block
+	  int i=abs((neighbour_vx+1)%2);
+	  for (int neighbour_vy=0; neighbour_vy<4; ++neighbour_vy) {
+	    int n_vy=(neighbour_vy+1)/2 -1;
+	    int j=abs((neighbour_vy+1)%2);
+	    for (int neighbour_vz=0; neighbour_vz<4; ++neighbour_vz) {
+	      int n_vz=(neighbour_vz+1)/2 -1;
+	      int k=abs((neighbour_vz+1)%2);
+		      
+	      vmesh::LocalID localIDneigh = vmesh->invalidLocalID();
+		      
+	      if(n_vx==0 && n_vy==0 && n_vz==0){
+	      //The cell of level R-1 will be defined on the actual block of level R
+	        localIDneigh = localID;
+	      }else{
+	      //The cell of level R-1 will be defined on a neighbouring block of level R
+	const vmesh::GlobalID globalIDneigh = vmesh->getGlobalID(Indices[0]+n_vx,Indices[1]+n_vy,Indices[2]+n_vz);
+	      if (globalIDneigh !=  vmesh->invalidGlobalID()) {
+	        localIDneigh=vmesh->getLocalID(globalIDneigh);
+	      }
+	    }
+	
+	    if (localIDneigh !=  vmesh->invalidLocalID()) {
+	    //The block exists, meaning that we can compute the cell value for level R-1
+	      Realf Datagrossum=0;
+	      for (int i2=0; i2<2; ++i2) {
+	        for (int j2=0; j2<2; ++j2) {
+	          for (int k2=0; k2<2; ++k2) {
+		Datagrossum += data[localIDneigh*WID3+cellIndex(2*i+i2,2*j+j2,2*k+k2)];
+	          }
+	        }
+	      }
+	      //Computation of the grid R-1
+	      Datagros[neighbour_vx][neighbour_vy][neighbour_vz] = Datagrossum/8;
+	    }else{
+	      for(int iloop = 0; iloop< (2-abs(n_vx)); ++iloop){
+	        for(int jloop = 0; jloop< (2-abs(n_vy)); ++jloop){
+	          for(int kloop = 0; kloop< (2-abs(n_vz)); ++kloop){
+	          //Loop over all the future refined blocks that will be impacted by the non-existing block
+	      //It is technically impossible for the block in which we have the local ID to return invalidLocalID(), but this has been taken into account
+	         Verif[(std::max(n_vx,0)+iloop)+2*(std::max(n_vy,0)+jloop)+4*(std::max(n_vz,0)+kloop)]=false;
+	        }
+	      }
+	    }
+
+For the second interpolation, i.e the creation of a new refine block, we have for RefinedOrder3:
+
+	Realf M[3][3][3];
+	Realf A[3] = {1.0/8.0, 1.0, -1.0/8.0};
+	
+	for (int i0 = 0; i0 < 3; i0++) {
+	  for (int j0 = 0; j0 < 3; j0++) {
+	    for (int k0 = 0; k0 < 3; k0++) {
+	      M[i0][j0][k0] = A[i0] * A[j0] * A[k0];
+	    }
+	  }
+	}
+
+	// i, j and k indicate the separation of the coarse block into eight refined blocks
+	int i = Indices[0]%2;
+	int j = Indices[1]%2;
+	int k = Indices[2]%2;
+	
+	vmesh::LocalID Indicesgrosinit[3];
+	Indicesgrosinit[0] = (Indices[0]-i)/2;
+	Indicesgrosinit[1] = (Indices[1]-j)/2;
+	Indicesgrosinit[2] = (Indices[2]-k)/2;
+	
+	for (int i2=0; i2<2; ++i2) {
+	  for (int j2=0; j2<2; ++j2) {
+	    for (int k2=0; k2<2; ++k2) {
+	    //Loop over the 8 coarsed cells located on the WID3 refined cells (the refined block)
+	      for (int i4=-1; i4<2; ++i4){
+	        for (int j4=-1; j4<2; ++j4){
+	          for (int k4=-1; k4<2; ++k4){
+	          // Loop over the coarse neighbour cell and the actual cell
+	          // i5, j5 and k5 are the indices of the coarse cell that will be used for interpolation
+	          //It can be negative or >WID-1 if we need to go to another block			      
+	            int i5=2*i+i2+i4;
+		int j5=2*j+j2+j4;
+		int k5=2*k+k2+k4;
+	
+		vmesh::LocalID Indicesgros[3];
+		Indicesgros[0] = Indicesgrosinit[0];
+		Indicesgros[1] = Indicesgrosinit[1];
+		Indicesgros[2] = Indicesgrosinit[2];
+		//We check whether we need to move to a different block.
+		if(i5<0){
+		  Indicesgros[0]-= 1;
+		}else if(i5> WID-1){
+		  Indicesgros[0]+= 1;
+		}
+				
+		if(j5<0){
+		  Indicesgros[1]-= 1;
+		}else if(j5> WID-1){
+		  Indicesgros[1]+= 1;
+		}
+				
+		if(k5<0){
+		  Indicesgros[2]-= 1;
+		}else if(k5> WID-1){
+		  Indicesgros[2]+= 1;
+		}
+	
+		vmesh::GlobalID globalIDgros=vmeshgros->getGlobalID(Indicesgros);
+	   	vmesh::LocalID  localIDgros=vmeshgros->getLocalID(globalIDgros);
+		//We change the cell coordinates if we move to a different block		
+		i5 = (i5 + WID)%WID;
+		j5 = (j5 + WID)%WID;
+		k5 = (k5 + WID)%WID;
+							
+		Realf contribution=datagros[localIDgros*WID3+cellIndex(i5,j5,k5)];
+		data[localIDcreated*WID3+cellIndex(2*i2,2*j2,2*k2)]+=M[i4+1][j4+1][k4+1]*contribution;
+	
 We have added a new function called **SmallRefinedOrder1**. This function checks whether newly created blocks should be kept. This check will be performed after each acceleration, except when the step is a multiple of **vamr_refineStep**. This choice has been made to keep it at first order, because we are not interpolating the value of the distribution function there, and to reduce computational time.
 
 	for (vmesh::LocalID localID=0; localID<Localsize; ++localID) {
