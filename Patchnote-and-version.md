@@ -259,7 +259,7 @@ We have created of a new function **changeRefined**, which sets the parameter **
 	     Indicesraf[2] = 2*Indices[2]+k ;
 
 	     const vmesh::GlobalID globalIDraf=vmeshraf->getGlobalID(Indicesraf);
-
+	     //We will check if the refined block exists
 	     if (globalIDraf ==  vmeshraf->invalidGlobalID()) {
 	       //each refined block represent (WID/2)^3 coarse cells (8 in our case) 
 	       refined[localID*WID3+cellIndex(2*i,2*j,2*k)]=false;
@@ -269,6 +269,7 @@ We have created of a new function **changeRefined**, which sets the parameter **
 	       if (localIDraf == vmeshraf->invalidLocalID()) {
 		 refined[localID*WID3+cellIndex(2*i,2*j,2*k)]=false;
 	       } else{
+		 //The refine block cell
 		 refined[localID*WID3+cellIndex(2*i,2*j,2*k)]=true;
 
 We have created a new function **vamr_transfer_values**, which transfers values from grid R+1 (the refined grid) to grid R (the coarse grid). In this version, information is only transferred if the 8 refined cells exist.
@@ -582,7 +583,7 @@ is now
 	  dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]=datasave;
 	}
 
-We have added 4 new functions that are quite similar : **RefinedVamr**, **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedVamr** has been kept for historical reason but is not used anymore. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > 10⁻¹⁵, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
+We have added 3 new functions that are quite similar : **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > 10⁻¹⁵, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
 We will then ensure that all the grids are coherent, meaning that the grid R should exist wherever the grid R+1 exists. We will also add a layer of blocks of level R that do not exist on level R+1 in order to perform the interpolation (this layer has size 0 for order 1 and size 1 for orders 3 and 5). When creating new cells, we will need to interpolate the new distribution function values depending on the order.
 For the simplest case RefinedOrder1 we have:
 
@@ -863,16 +864,16 @@ For the second interpolation, i.e the creation of a new refine block, we have fo
 We have added a new function called **SmallRefinedOrder1**. This function checks whether newly created blocks should be kept. This check will be performed after each acceleration, except when the step is a multiple of **vamr_refineStep**. This choice has been made to keep it at first order, because we are not interpolating the value of the distribution function there, and to reduce computational time.
 
 	for (vmesh::LocalID localID=0; localID<Localsize; ++localID) {
-	  if(ghost[localID]==0){ //either we keeped it
-	  // Here the idea will be to check if we keep the cell or not
-	
-	  Realf Datagrosgros = 0;
-	  Realf Datagros = 0; 
+	  if(ghost[localID]==0){
+	  // Here the idea will be to check if we keep the newly created blocks of level R+1, i.e. with ghost=0
+	  Realf Datagrosgros = 0; //R-1 cell of the same size of the block of level R+1
+	  Realf Datagros = 0; //R cell in the middle of the block of level R , this cell is not consistent with a real cell of level R but here it's only used for estimation
 	 	   
 	   for (int i=0; i<WID3; ++i) {
 	     Datagrosgros += data[localID*WID3+i];
 	   }		    	  	  
 	   Datagrosgros/=WID3;
+	   // i2, j2, k2 are not the same as always because we here estimate a non-existing central cell with level R+1
 	   for (int i2=0; i2<2; ++i2) {
 	     for (int j2=0; j2<2; ++j2) {
 	       for (int k2=0; k2<2; ++k2) {
@@ -881,9 +882,10 @@ We have added a new function called **SmallRefinedOrder1**. This function checks
 	     }
 	   }   	  
 	   Datagros/=8.0;	      	     		    
-	   Realf D = abs( Datagrosgros - Datagros ); // The idea is to always have the central cell	   
+	   Realf D = abs( Datagrosgros - Datagros );
+	   // The idea is to always compare the central cell of level R with the reproduce R-1 cell	   
 	    if (D > cell->getVelocityBlockMinValue(0)){
-	      // We keep the cell
+	      // We keep the block
 	      ghost[localID]=1;
 	    }else{
 	     //If the blocks don't need to exist anymore, they are removed
@@ -909,9 +911,7 @@ We have added a new function **GhostFixation** that aims to set the value of **g
 
 ## vlasovsolver/arch_moments.h:
 
-We have added the 6 new functions that have been added to _arch_moments.cpp_ :
-
-	void RefinedVamr(spatial_cell::SpatialCell* cell);
+We have added the 5 new functions that have been added to _arch_moments.cpp_ :
 
 	void RefinedOrder1(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
 	   const std::vector<CellID>& cells);
