@@ -75,33 +75,35 @@ We have added 2 new inputs that can be modified in the .cfg file under [<populat
 
 We have added the creation of new species for each velocity grid in **getPopulationParameters** only if the vamr is activated:
 
+     //Creation of the new species for each vAMR level
      if(P::activateVamr) {
-     const int nbpop = getObjectWrapper().particleSpecies.size();
-     int k =0;
-     for(unsigned int j =0; j < nbpop; j++) {
-       species::Species& species=getObjectWrapper().particleSpecies[j+k];
-       vmesh::MeshParameters& vMesh=vmesh::getMeshWrapper()->velocityMeshesCreation->at(j+k);      
+     const int nbpopinit = getObjectWrapper().particleSpecies.size();
+     int shift=0;
+     for(unsigned int popID =0; popID < nbpopinit; popID++) {
+       species::Species& species=getObjectWrapper().particleSpecies[popID+shift];
+       vmesh::MeshParameters& vMesh=vmesh::getMeshWrapper()->velocityMeshesCreation->at(popID+shift);      
        const std::string& pop = species.name;
        RP::get(pop + "_vspace.vamr_refinement_level",  species.MaxRefinementLevel);
-       species.velocityMesh=j+k;
+       species.velocityMesh=popID+shift;
        if ( species.MaxRefinementLevel > 0) {
 	 species.RefinementLevel=0;
-	 for (int l=0; l< species.MaxRefinementLevel; ++l) {
+	 for (int R=0; R< species.MaxRefinementLevel; ++R) {
 	   species::Species newSpecies;
 	   vmesh::MeshParameters newVMesh;
      	 
-	   newSpecies.name = newVMesh.name = pop; // + std::to_string(j+1); Put only in the output files
-	   newSpecies.velocityMesh = j+k+1;
-	   getObjectWrapper().particleSpecies.insert(getObjectWrapper().particleSpecies.begin()+j+k+1, newSpecies);
-	   vmesh::getMeshWrapper()->velocityMeshesCreation->insert(vmesh::getMeshWrapper()->velocityMeshesCreation->begin() +j+k+1,newVMesh);
+	   newSpecies.name = newVMesh.name = pop; // + std::to_string(R+1); Put only in the output files
+	   newSpecies.velocityMesh = popID+shift+1;
+	   //Insertion of the new level in order to have continuity for the same population in the future popID loop
+	   getObjectWrapper().particleSpecies.insert(getObjectWrapper().particleSpecies.begin()+popID+shift+1, newSpecies);
+	   vmesh::getMeshWrapper()->velocityMeshesCreation->insert(vmesh::getMeshWrapper()->velocityMeshesCreation->begin() +popID+shift+1,newVMesh);
 
-	   species::Species& species2=getObjectWrapper().particleSpecies[j+k+1];
-	   vmesh::MeshParameters& vMesh2=vmesh::getMeshWrapper()->velocityMeshesCreation->at(j+k+1);
+	   species::Species& species2=getObjectWrapper().particleSpecies[popID+shift+1];
+	   vmesh::MeshParameters& vMesh2=vmesh::getMeshWrapper()->velocityMeshesCreation->at(popID+shift+1);
 	 
-	   species2.RefinementLevel=l+1;
+	   species2.RefinementLevel=R+1;
 	   species2.MaxRefinementLevel= species.MaxRefinementLevel;
 	   
-	   k+=1;
+	   shift+=1;
 	 }
        }else {
 	 species.MaxRefinementLevel=0;
@@ -114,6 +116,7 @@ The velocity length has been modified to a power of two depending on the level o
 
     RP::get(pop + "_vspace.vamr_minValue",species.minValueRefinementShift);
     if(P::activateVamr && species.RefinementLevel>0) {
+        //Nv(R)=Nv(R=0)*2^R
 	vMesh.gridLength[0] *= (1u << species.RefinementLevel);
 	vMesh.gridLength[1] *= (1u << species.RefinementLevel);
 	vMesh.gridLength[2] *= (1u << species.RefinementLevel);
@@ -206,9 +209,10 @@ We proceed in the same way for the three functions in which we compute the momen
 	   Ref=getObjectWrapper().particleSpecies[popID].RefinementLevel;
 	   MaxRef=getObjectWrapper().particleSpecies[popID].MaxRefinementLevel;
 	   if(Ref < MaxRef){
+	     // Update the Refined parameter to know the cells that need to be integrated
 	     changeRefined(cell,popID);
 	   }
-	   // Calculate species' contribution to first velocity moments with Vamr
+	   // Calculate species' contribution to first velocity moments with vAMR
 	   blockVelocityFirstMomentsVamr(blockContainer,
 					 array,
 					 nBlocks);
@@ -222,6 +226,7 @@ We proceed in the same way for the three functions in which we compute the momen
 Then, if we are using the Vamr version, we add the contribution of each level of refinement to the moments and share this sum with the entire population.
 
 	 if(P::activateVamr && Ref==MaxRef && MaxRef>0 ){
+	 //Sum of all the partial integrals and sharing of the final result between the different vAMR grids of the same species
 	   for (uint popID2=(popID-MaxRef); popID2<popID; ++popID2) {
 	     Population &pop2 = cell->get_population(popID2);
 	     pop.RHO_V += pop2.RHO_V;
@@ -279,7 +284,7 @@ We have created a new function **vamr_transfer_values**, which transfers values 
 	      Indicesraf[2] = 2*Indices[2]+k ;
 
 	      const vmesh::GlobalID globalIDraf=vmeshraf->getGlobalID(Indicesraf);
-
+	      //Check if the refined cell exists
 	      if (globalIDraf ==  vmeshraf->invalidGlobalID()) {
 		continue;
 	      }else{  
@@ -348,8 +353,8 @@ After each advection we share the information from the grid R+1 to the grid R:
 
 	   if (P::activateVamr){
             for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
-	    //Transfert the info from popID to popID-1
 	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      // Update communication from level R+1 to level R
 	      vamr_transfer_values(mpiGrid,cells,popID-1);
             }
            }
@@ -501,9 +506,10 @@ We have added a boolean **use_ghost** which is true if we need to take into acco
 	    }
 	  }
 	}else{
+	  //Newly created cells that don't respect the vAMR criterion should be destroyed
 	  uint8_t *ghost =  populations[popID].blockContainer->getGhost(blockLID);
 	  bool has_content1 = false;
-	   if (ghost[0]==1){// ghost=2 maybe later for border
+	   if (ghost[0]==1){// ghost=2 may be used later for border
 	     has_content1 = true;
 	   }
 	   bool has_content2 = false;
@@ -525,6 +531,7 @@ We have added a boolean **use_ghost** which is true if we need to take into acco
 During the initialization, we fix the **ghost** parameter to the initial grid with:
 
 	if (P::activateVamr){
+	  //Fixed ghost to 1 for all the initial velocity cells to avoid destruction
 	  FixedGhost(mpiGrid,cells);
 	} 
 
@@ -945,8 +952,8 @@ We removed the call to **changeRefined** introduced in the Version 2 as it will 
 
 	if (P::activateVamr){
 	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
-	  //Transfert the info from popID to popID-1
 	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      // Update communication from level R+1 to level R
 	      vamr_transfer_values(mpiGrid,cells,popID-1);
 	    }
 	  }
@@ -957,8 +964,8 @@ is now:
 	if (P::activateVamr){
 	  phiprof::Timer vAMR_transfer {"vAMR transfer between grids in spatial"};
 	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
-	    //Transfert the info from popID to popID-1
 	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      // Update communication from level R+1 to level R
 	      vamr_transfer_values(mpiGrid,local_propagated_cells,popID-1);
 	    }
 	  }
@@ -968,6 +975,7 @@ is now:
 At the beginning of each **calculateAcceleration**, we check every newly created block (i.e. those with a block value of 0) to determine whether they should be kept or removed:
 
 	if (P::activateVamr){
+	  //Update the ghost parameter and remove the newly created cells that don't respect the criterion
 	  SmallRefinedOrder1(mpiGrid, cells);
 	}
 
@@ -977,14 +985,15 @@ We also modified the part introduced in version 2 with **vamr_transfer_values** 
 	  phiprof::Timer vAMR_accel_modif {"vAMR in acceleration"};
 	  phiprof::Timer vAMR_transfer_accel {"vAMR transfer between grids in accel"};
 	  for (uint popID=(getObjectWrapper().particleSpecies.size()-1); popID>0; --popID) {
-	    //Transfert the info from popID to popID-1
 	    if(getObjectWrapper().particleSpecies[popID].RefinementLevel>0){
+	      // Update communication from level R+1 to level R
 	      vamr_transfer_values(mpiGrid,cells,popID-1);
 	    }
 	  }
 	  vAMR_transfer_accel.stop();
 	  if (ShouldRefined){
 	    phiprof::Timer vAMR_refined {"vAMR refined grid"};
+	    //Every vamr_refinedStep we check all the velocity cells with the vAMR criterion depending on the order
 	    RefinedOrderX(mpiGrid,cells);
 	    vAMR_refined.stop();	
 	  }
