@@ -388,7 +388,7 @@ in the Subcycles loop and in the second **calculateAcceleration** we now have an
 
 ## particle_species.h:
 
-The refinement method has changed. Previously, we used the code's sparsity threshold, but now we will directly compare the error between the grids to determine whether to create them or not. To this end, **minValueRefinementShift** has been deleted and we have added **CriteriaMethod** and **CriteriaValue**. **CriteriaMethod** corresponds to the input **vamr_criteria_method** and defines the VAMR criteria, where we compute d = abs(f_interpolated - f_reel). Depending on the value of **CriteriaMethod**, we will choose: 0: d > 10⁻¹⁵, 1: d > eps, 2: d > eps*2^{-R}. If the selected value is different, 0 will be used instead. **CriteriaValue** defines the value of epsilon (eps) for the VAMR refinement criteria. This is only used if **vamr_criteria_method** is 1 or 2.
+The refinement method has changed. Previously, we used the code's sparsity threshold, but now we will directly compare the error between the grids to determine whether to create them or not. To this end, **minValueRefinementShift** has been deleted and we have added **CriteriaMethod** and **CriteriaValue**. **CriteriaMethod** corresponds to the input **vamr_criteria_method** and defines the VAMR criteria, where we compute d = abs(f_interpolated - f_reel). Depending on the value of **CriteriaMethod**, we will choose: 0: d > <population>_sparse.minValue , 1: d > eps, 2: d > eps*2^{-R}. If the selected value is different, 0 will be used instead. **CriteriaValue** defines the value of epsilon (eps) for the VAMR refinement criteria. This is only used if **vamr_criteria_method** is 1 or 2.
 
 So we have deleted:
 
@@ -445,7 +445,7 @@ We have added the 2 new inputs (**vamr_criteria_method** and **vamr_criteria_val
 become
 
 	RP::add(pop + "_vspace.vamr_refinement_level","New maximum allowed mesh refinement level. 0 is an homogenous grid, X will give X+1 grids.", 0);
-	RP::add(pop + "_vspace.vamr_criteria_method","Choice of the method for the vamr criteria. 0 : d>10e-15 , 1 : d > eps , 2 : d > eps 2^-R . Eitheir 0 will be taken.", 0);
+	RP::add(pop + "_vspace.vamr_criteria_method","Choice of the method for the vamr criteria. 0 : d><population>_sparse.minValue , 1 : d > eps , 2 : d > eps 2^-R . Eitheir 0 will be taken.", 0);
 	RP::add(pop + "_vspace.vamr_criteria_value","Value of epsilon (eps) for the vamr refinement criteria. Used only if vamr_criteria_method is 1 or 2.", 1e-15);
 
 We then read the 2 new parameters:
@@ -583,7 +583,7 @@ is now
 	  dataraf[localIDraf*WID3+cellIndex(2*i2+i3,2*j2+j3,2*k2+k3)]=datasave;
 	}
 
-We have added 3 new functions that are quite similar : **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > 10⁻¹⁵, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
+We have added 3 new functions that are quite similar : **RefinedOrder1**,  **RefinedOrder3**, **RefinedOrder5**. **RefinedOrder1**, **RefinedOrder3**, **RefinedOrder5** are doing the same thing but with a different order. Those functions will check every cell of the grid of level R. If the refinement criterium is met, we will create or keep the grid of level R+1. Otherwise, the grid will need to be destroyed. The refinement criterium is either d > <population>_sparse.minValue, 1: d > eps, and 2: d > eps*2^{-R}, depending on **population_vspace.vamr_criteria_method**, where d is the difference between the value of the distribution function at level R and the interpolated value at level R-1. We will also add an additional layer around the refined grid to play the same role as **species.sparseBlockAddWidthV**, which has been set to 0.
 We will then ensure that all the grids are coherent, meaning that the grid R should exist wherever the grid R+1 exists. We will also add a layer of blocks of level R that do not exist on level R+1 in order to perform the interpolation (this layer has size 0 for order 1 and size 1 for orders 3 and 5). When creating new cells, we will need to interpolate the new distribution function values depending on the order.
 For the simplest case RefinedOrder1 we have:
 
