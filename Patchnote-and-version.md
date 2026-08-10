@@ -618,7 +618,7 @@ For the simplest case RefinedOrder1 we have:
 	         Indicesraf[1] = 2*Indices[1]+j;
 	         Indicesraf[2] = 2*Indices[2]+k;
 	         
-	         Realf Dcomp = cell->getVelocityBlockMinValue(0);
+	         Realf Dcomp = cell->getVelocityBlockMinValue(popID);
 	         
 	         if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==1){ //epsilon
 	           Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue;
@@ -891,12 +891,12 @@ We have added a new function called **SmallRefinedOrder1**. This function checks
 	   Datagros/=8.0;	      	     		    
 	   Realf D = abs( Datagrosgros - Datagros );
 	   // The idea is to always compare the central cell of level R with the reproduce R-1 cell	  	   
-   	   Realf Dcomp = cell->getVelocityBlockMinValue(0);
+   	   Realf Dcomp = cell->getVelocityBlockMinValue(popID-1);
 	   
-	   if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==1){ //epsilon
-	     Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue;
-	   }else if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==2){ //epsilon*2^-R
-	     Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue/(1u<<getObjectWrapper().particleSpecies[popID].RefinementLevel);
+	   if(getObjectWrapper().particleSpecies[popID-1].CriteriaMethod==1){ //epsilon
+	     Dcomp= getObjectWrapper().particleSpecies[popID-1].CriteriaValue;
+	   }else if(getObjectWrapper().particleSpecies[popID-1].CriteriaMethod==2){ //epsilon*2^-R
+	     Dcomp= getObjectWrapper().particleSpecies[popID-1].CriteriaValue/(1u<<getObjectWrapper().particleSpecies[popID-1].RefinementLevel);
 	   }
 	   if (D > Dcomp){
 	      // We keep the block
