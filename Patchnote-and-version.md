@@ -617,8 +617,15 @@ For the simplest case RefinedOrder1 we have:
 	         Indicesraf[0] = 2*Indices[0]+i;
 	         Indicesraf[1] = 2*Indices[1]+j;
 	         Indicesraf[2] = 2*Indices[2]+k;
-	
-	         if (D > cell->getVelocityBlockMinValue(0)){
+	         
+	         Realf Dcomp = cell->getVelocityBlockMinValue(0);
+	         
+	         if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==1){ //epsilon
+	           Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue;
+	         }else if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==2){ //epsilon*2^-R
+	           Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue/(1u << getObjectWrapper().particleSpecies[popID].RefinementLevel);
+	         }
+	         if (D > Dcomp){
 	           // We should create a new block for R+1
 	           int addWidthV = 1; //getObjectWrapper().particleSpecies[popID+1].sparseBlockAddWidthV; 
 	           for (int offset_vx=-addWidthV;offset_vx<=addWidthV;offset_vx++) {
@@ -883,10 +890,17 @@ We have added a new function called **SmallRefinedOrder1**. This function checks
 	   }   	  
 	   Datagros/=8.0;	      	     		    
 	   Realf D = abs( Datagrosgros - Datagros );
-	   // The idea is to always compare the central cell of level R with the reproduce R-1 cell	   
-	    if (D > cell->getVelocityBlockMinValue(0)){
+	   // The idea is to always compare the central cell of level R with the reproduce R-1 cell	  	   
+   	   Realf Dcomp = cell->getVelocityBlockMinValue(0);
+	   
+	   if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==1){ //epsilon
+	     Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue;
+	   }else if(getObjectWrapper().particleSpecies[popID].CriteriaMethod==2){ //epsilon*2^-R
+	     Dcomp= getObjectWrapper().particleSpecies[popID].CriteriaValue/(1u<<getObjectWrapper().particleSpecies[popID].RefinementLevel);
+	   }
+	   if (D > Dcomp){
 	      // We keep the block
-	      ghost[localID]=1;
+	      ghost[localID]=1; // This could be changed to 2 to distinguish the newly created cells from those that already exist
 	    }else{
 	     //If the block don't need to exist anymore, it is removed
 	     vmesh::VelocityMesh* vmesh  = cell->get_velocity_mesh(popID); 
