@@ -495,9 +495,9 @@ We have added a boolean (**use_ghost**) in **compute_block_has_content** and in 
 
 ## spatial_cells/spatial_cell_cpu.cpp:
 
-We have added a boolean **use_ghost** which is true if we need to take into account the **ghost** parameter to remove the block or not. Then, for each level with R>0, we check if the density threshold is reached, but also if the cell has **ghost** =1, meaning that it has been created and verified with the refinement criteria.
+We have added a boolean **use_ghost** which is true if we need to take into account the **ghost** parameter to remove the block or not. Then, for each level (for **vamr_order**=3 or 5) or for each level with R>0 (for **vamr_order**=1), we check if the density threshold is reached, but also if the cell has **ghost** =1, meaning that it has been created and verified with the refinement criteria.
 
-	if (!P::activateVamr || getObjectWrapper().particleSpecies[popID].RefinementLevel==0 || !useGhost ){ 
+	if (!P::activateVamr || (getObjectWrapper().particleSpecies[popID].RefinementLevel==0 && (P::vAMRorder!=3 && P::vAMRorder!=5)) || !useGhost ){ 
 	  const Real velocity_block_min_value = getVelocityBlockMinValue(popID);
 	  const Realf* block_data = populations[popID].blockContainer->getData(blockLID);
 	  for (unsigned int i=0; i<WID3; ++i) {
@@ -788,15 +788,7 @@ For the first interpolation, i.e the estimation of R with R-1, we have for  Refi
 	      //Computation of the grid R-1
 	      Datagros[neighbour_vx][neighbour_vy][neighbour_vz] = Datagrossum/8;
 	    }else{
-	      for(int iloop = 0; iloop< (2-abs(n_vx)); ++iloop){
-	        for(int jloop = 0; jloop< (2-abs(n_vy)); ++jloop){
-	          for(int kloop = 0; kloop< (2-abs(n_vz)); ++kloop){
-	          //Loop over all the future refined blocks that will be impacted by the non-existing block
-	      //It is technically impossible for the block in which we have the local ID to return invalidLocalID(), but this has been taken into account
-	         Verif[(std::max(n_vx,0)+iloop)+2*(std::max(n_vy,0)+jloop)+4*(std::max(n_vz,0)+kloop)]=false;
-	        }
-	      }
-	    }
+	      Datagros[neighbour_vx][neighbour_vy][neighbour_vz] = 0.0;
 
 For the second interpolation, i.e the creation of a new refine block, we have for RefinedOrder3:
 
@@ -868,7 +860,7 @@ For the second interpolation, i.e the creation of a new refine block, we have fo
 		Realf contribution=datagros[localIDgros*WID3+cellIndex(i5,j5,k5)];
 		data[localIDcreated*WID3+cellIndex(2*i2,2*j2,2*k2)]+=M[i4+1][j4+1][k4+1]*contribution;
 	
-We have added a new function called **SmallRefinedOrder1**. This function checks whether newly created blocks should be kept. This check will be performed after each acceleration, except when the step is a multiple of **vamr_refineStep**. This choice has been made to keep it at first order, because we are not interpolating the value of the distribution function there, and to reduce computational time.
+We have added a three new functions called **SmallRefinedOrder1** , **SmallRefinedOrder3** and **SmallRefinedOrder5**. These functions check whether newly created blocks should be kept. This check will be performed after each acceleration, except when the step is a multiple of **vamr_refineStep**. This choice has been made to keep it at first order, because we are not interpolating the value of the distribution function there, and to reduce computational time.
 
 	for (vmesh::LocalID localID=0; localID<Localsize; ++localID) {
 	  if(ghost[localID]==0){
@@ -925,7 +917,7 @@ We have added a new function **GhostFixation** that aims to set the value of **g
 
 ## vlasovsolver/arch_moments.h:
 
-We have added the 5 new functions that have been added to _arch_moments.cpp_ :
+We have added the 7 new functions that have been added to _arch_moments.cpp_ :
 
 	void RefinedOrder1(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
 	   const std::vector<CellID>& cells);
@@ -937,6 +929,12 @@ We have added the 5 new functions that have been added to _arch_moments.cpp_ :
 	   const std::vector<CellID>& cells);
 
 	void SmallRefinedOrder1(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void SmallRefinedOrder5(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	   const std::vector<CellID>& cells);
+
+	void SmallRefinedOrder5(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
 	   const std::vector<CellID>& cells);
 
 	void GhostFixation(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
@@ -990,7 +988,22 @@ At the beginning of each **calculateAcceleration**, we check every newly created
 
 	if (P::activateVamr){
 	  //Update the ghost parameter and remove the newly created cells that don't respect the criterion
-	  SmallRefinedOrder1(mpiGrid, cells);
+	  SmallRefinedOrderX(mpiGrid, cells);
+	}
+
+With SmallRefinedOrderX a new function that will select the appropriate SmallRefinedOrder depending on vamr_order:
+
+void SmallRefinedOrderX(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+	const std::vector<CellID>& cells){
+	  if (P::vAMRorder==1){
+	    SmallRefinedOrder1(mpiGrid,cells);
+	  }else if(P::vAMRorder==3){
+	    SmallRefinedOrder3(mpiGrid,cells);
+	  }else if(P::vAMRorder==5){
+	    SmallRefinedOrder5(mpiGrid,cells);
+	  }else {
+	    SmallRefinedOrder1(mpiGrid,cells);
+	  }
 	}
 
 We also modified the part introduced in version 2 with **vamr_transfer_values** at the end of **calculateAcceleration**. We have added timer. We now also refine the velocity grid every time  **ShouldRefined** is true (i.e. every **vamr_refineStep** steps or at the start of the simulation).
@@ -1066,7 +1079,7 @@ The aim of this modification is to ensure consistency. In the previous version, 
 
 ## vlasovsolver/vlasovmover.h:
 
-We have added the 2 new functions **RefinedOrderX** and **FixedGhost**. We have also added the boolean in **calculateAcceleration** that indicates if we should recompute the vAMR mesh or not. We set it as false by default.
+We have added the 3 new functions **RefinedOrderX**, **SmallRefinedOrderX** and **FixedGhost**. We have also added the boolean in **calculateAcceleration** that indicates if we should recompute the vAMR mesh or not. We set it as false by default.
 
 	void calculateAcceleration(
 	                           dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
@@ -1075,6 +1088,9 @@ We have added the 2 new functions **RefinedOrderX** and **FixedGhost**. We have 
 	);
 
 	void RefinedOrderX(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
+			   const std::vector<CellID>& cells);
+
+	void SmallRefinedOrderX(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
 			   const std::vector<CellID>& cells);
 
 	void FixedGhost(dccrg::Dccrg<SpatialCell,dccrg::Cartesian_Geometry>& mpiGrid,
